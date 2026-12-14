@@ -4469,6 +4469,17 @@ def _confine(cpus):
     return before
 
 
+_CARGO_TEST_TIME = re.compile(rb"(?m)^(test result: ok\. \d+ passed; \d+ failed; .*?finished in )\d+(?:\.\d+)?s(\b.*)$")
+
+
+def _unnamed_cargo_time(raw: bytes) -> bytes:
+    """`cargo test`'s summary prints wall time (`finished in 0.21s`), which changes from run to run
+    on a passing suite. A Rust check without a JUnit report compares stdout bytes, so only the
+    duration on an `ok` summary line is unnamed for the digest; pass counts and `FAILED` lines
+    still compare exactly, and the recorded output keeps the real time."""
+    return _CARGO_TEST_TIME.sub(rb"\1<TIME>s\2", raw)
+
+
 def _run_process(
     root: Path,
     check: dict,
@@ -4738,7 +4749,8 @@ def _run_process(
         if watch is not None:
             raw = watch.unnamed(raw)  # nor the directory of this run's records
         result[name] = raw.decode("utf-8", errors="replace")
-        result[name + "_sha256"] = hashlib.sha256(raw).hexdigest()
+        digest_raw = _unnamed_cargo_time(raw) if check.get("compare") == "output" else raw
+        result[name + "_sha256"] = hashlib.sha256(digest_raw).hexdigest()
         if ends[name]:
             result[name + "_tail"] = bytes(ends[name]).decode("utf-8", errors="replace")
     if shelved is not None and process is not None and result["status"] != "passed":

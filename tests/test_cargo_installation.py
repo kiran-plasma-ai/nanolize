@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from nanolize import execution, workflow
+from nanolize import execution, verification, workflow
 
 CARGO = """#!/bin/sh
 if [ "$1" = "--version" ]; then echo 'cargo 1.85.0 (test)'; exit 0; fi
@@ -96,6 +96,30 @@ class CargoInstallationTests(unittest.TestCase):
                               "env": {"PATH": str(silent) + os.pathsep + "/usr/bin:/bin"}, "sandbox": "none"}])
         self.assertEqual((report["results"][0]["status"], report["environment_metadata_complete"], report["status"]),
                          ("passed", False, "failed"))
+
+
+@unittest.skipUnless(os.name == "posix", "the timing stand-in is a shell script")
+class CargoOutputComparisonTests(unittest.TestCase):
+    def run_summary(self, seconds, passed=23, failed=0):
+        status = "ok" if failed == 0 else "FAILED"
+        script = f"printf 'running {passed + failed} tests\\ntest result: {status}. {passed} passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out; finished in {seconds}s\\n\\n'\n"
+        with tempfile.TemporaryDirectory() as directory:
+            return verification._run_process(
+                Path(directory), {"name": "golden", "argv": ["/bin/sh", "-c", script],
+                                  "compare": "output", "timeout": 10, "sandbox": "none"})
+
+    def test_cargo_wall_time_is_unnamed_for_output_digest(self):
+        first, second = self.run_summary("0.21"), self.run_summary("12.34")
+        self.assertEqual((first["status"], second["status"]), ("passed", "passed"))
+        self.assertEqual(first["stdout_sha256"], second["stdout_sha256"])
+        self.assertIn("finished in 0.21s", first["stdout"])
+        self.assertIn("finished in 12.34s", second["stdout"])
+
+    def test_pass_counts_and_failed_summaries_still_differ(self):
+        self.assertNotEqual(self.run_summary("0.21")["stdout_sha256"],
+                            self.run_summary("0.21", passed=22, failed=1)["stdout_sha256"])
+        self.assertNotEqual(self.run_summary("0.21", passed=23)["stdout_sha256"],
+                            self.run_summary("0.21", passed=22)["stdout_sha256"])
 
 
 if __name__ == "__main__":
