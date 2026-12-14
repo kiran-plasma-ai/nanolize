@@ -1960,6 +1960,7 @@ READERS = {
     "runners/omp_author.py": {
         # runners/omp_author.py _call: the time line before the prompt
         "_call|Session started": "author prompt part",
+        "main": "people",  # the program name in the adapter's command-line help
     },
     "runners/omp_controller.py": {
         # runners/omp_controller.py _call: the reminder after the prompt for a second session
