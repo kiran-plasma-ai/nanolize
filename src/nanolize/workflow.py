@@ -291,11 +291,12 @@ def _site_directories(environment):
 
 
 TIME_LIMIT = "time_limit_ended"  # the reason of a step that a caller's ``limit`` ended, or kept from starting
-# What an installation step starts with: the fresh venv's interpreter, or a Node and its npm.
-INSTALLATION_PROGRAMS = ("{python}", "{node}", "{npm}")
+# What an installation step starts with: the fresh venv's interpreter, a Node and its npm, or Cargo.
+INSTALLATION_PROGRAMS = ("{python}", "{node}", "{npm}", "{cargo}")
 NODE_PROGRAMS = {"{node}": "node", "{npm}": "npm"}
+CARGO_PROGRAMS = {"{cargo}": "cargo"}
 NO_PYTHON_STEP = "no_python_step"  # why no venv was made: no step starts with {python}
-PROGRAM_NOT_FOUND = "program_not_found"  # the reason of a step whose Node or npm is not on its PATH
+PROGRAM_NOT_FOUND = "program_not_found"  # the reason of a step whose program is not on its PATH
 
 
 def require_installation_programs(checks):
@@ -303,11 +304,11 @@ def require_installation_programs(checks):
     installation runs (INSTALLATION_PROGRAMS)."""
     if any(check["argv"][0] not in INSTALLATION_PROGRAMS for check in checks):
         raise ValueError("Installation checks must start with {python}, the fresh interpreter, or with {node} or "
-                         "{npm}, the Node on the step's PATH and its npm")
+                         "{npm}, the Node on the step's PATH and its npm, or with {cargo}, the Cargo on its PATH")
 
 
-def _node_version(program, env):
-    """What a Node or an npm answers to --version, as the record of a runtime: recorded, or why not."""
+def _program_version(program, env):
+    """What a program answers to --version, as the record of a runtime: recorded, or why not."""
     try:
         answer = subprocess.run([program, "--version"], env=env, stdin=subprocess.DEVNULL, capture_output=True,
                                 text=True, timeout=60)
@@ -336,13 +337,18 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
                        plan=None, limit=None):
     """Create a fresh venv and run explicit build/install/smoke checks.
 
-    Commands must start with {python}, the fresh venv's interpreter, or with {node} or {npm}: the
+    Commands must start with {python}, the fresh venv's interpreter, with {node} or {npm}: the
     Node that is first on the step's PATH (its own ``env``'s, else the inherited one) and the npm
-    beside it on that PATH. A list without a {python} step makes no venv: {environment} is then an
-    empty directory for what the steps install, and what stands for Python's runtime metadata is
-    what the Node and the npm answer to --version before and after the steps (``node_runtimes``).
-    A step whose Node or npm is not found fails with the reason PROGRAM_NOT_FOUND. npm's cache is
-    a directory of the scratch, so a step writes nothing into the home directory.
+    beside it on that PATH, or with {cargo}: the Cargo first on that PATH. A list without a
+    {python} step makes no venv: {environment} is then an empty directory for what the steps
+    install, and what stands for Python's runtime metadata is what the Node/npm or Cargo answer
+    to --version before and after the steps (``node_runtimes`` / ``cargo_runtimes``). A step whose
+    program is not found fails with the reason PROGRAM_NOT_FOUND. npm's cache and Cargo's target
+    directory (``CARGO_TARGET_DIR`` = ``{environment}/cargo-target``) live in the scratch, so a
+    build writes nothing into the copy or the home directory. Steps run outside the copy, so a
+    Cargo step names the manifest (``--manifest-path {repo}/Cargo.toml``). Cargo's own ``CARGO_HOME`` and
+    ``RUSTUP_HOME`` pass through from the step's ``env`` or the inherited environment (and a
+    ``RUSTUP_HOME`` is mounted read-only into a confined step).
 
     {repo} and {environment} are literal
     placeholders. {repo} is a private copy of the checkout's tracked and unignored files
@@ -420,6 +426,7 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
         results = []
         initial_environment = final_environment = None
         node_programs, node_before, node_after, missing = {}, {}, {}, set()
+        cargo_programs, cargo_before, cargo_after, cargo_env = {}, {}, {}, {}
         if (created["status"] == "passed" and executable.is_file()) if uses_python else True:
             replacements = {"repo": str(copy_project), "environment": str(environment),
                             **({"python": str(executable)} if uses_python else {})}
@@ -443,11 +450,41 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
                         # npm starts the Node it finds first on PATH, which is the one found here by the same search.
                         added = {**added, "npm_config_cache": str(scratch / "npm-cache"),
                                  "npm_config_update_notifier": "false"}
+                if declaration["argv"][0] in CARGO_PROGRAMS:
+                    search = check.get("env", {}).get("PATH") or os.environ.get("PATH", "")
+                    cargo = shutil.which("cargo", path=search)
+                    if cargo is None:
+                        missing.add(declaration["name"])
+                    else:
+                        cargo_programs[os.path.abspath(cargo)] = search
+                        own["cargo"] = os.path.abspath(cargo)
+                        stated = check.get("env", {})
+                        host_cargo_home = Path(stated.get("CARGO_HOME") or os.environ.get("CARGO_HOME")
+                                               or (Path.home() / ".cargo"))
+                        added = {**added, "CARGO_TARGET_DIR": str(environment / "cargo-target"),
+                                 "CARGO_HOME": str(environment / "cargo-home")}
+                        for name in ("CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"):
+                            value = stated.get(name) or os.environ.get(name)
+                            if value:
+                                added[name] = value
+                                cargo_env[name] = value
+                        for cache_home in (host_cargo_home, Path(added["RUSTUP_HOME"]) if added.get("RUSTUP_HOME") else None):
+                            if cache_home is not None and cache_home.is_dir():
+                                check["assets"] = list(dict.fromkeys([*(check.get("assets") or []), str(cache_home)]))
                 check = _expand(check, own)
                 check.setdefault("env_allowlist", list(SYSTEM_ENVIRONMENT))
                 # An installation step fetches what the build requires: it keeps the network where it runs
                 # confined (check_sandbox) unless it says otherwise. The rest of the sandbox holds for it.
                 check.setdefault("network", True)
+                if declaration["argv"][0] in CARGO_PROGRAMS and not check["network"] and "CARGO_HOME" not in stated:
+                    # Offline step: reuse the host's cached crates read-only while Cargo's lock and
+                    # global-cache database stay in the writable scratch CARGO_HOME.
+                    scratch_home = Path(added["CARGO_HOME"])
+                    scratch_home.mkdir(parents=True, exist_ok=True)
+                    for sub in ("registry", "git"):
+                        cached = host_cargo_home / sub
+                        if cached.is_dir() and not (scratch_home / sub).exists():
+                            (scratch_home / sub).symlink_to(cached, target_is_directory=True)
                 if added or "env" in check:
                     check["env"] = {**added, **check.get("env", {})}
                 from .capability_verification import with_directories
@@ -458,9 +495,16 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
                 # npm is a program of Node's: it finds its Node on PATH, and a host that prepared a Node
                 # environment gives that PATH to the step alone. Asked with the server's PATH, npm found no
                 # Node there (or another one) and an installation whose steps had passed did not pass.
-                return {program: _node_version(program, {**probe, "PATH": os.path.dirname(program) + os.pathsep + search})
+                return {program: _program_version(program, {**probe, "PATH": os.path.dirname(program) + os.pathsep + search})
                         for program, search in sorted(node_programs.items())}
+
+            def cargo_versions():
+                return {program: _program_version(
+                    program, {**probe, **cargo_env,
+                              "PATH": os.path.dirname(program) + os.pathsep + search})
+                    for program, search in sorted(cargo_programs.items())}
             node_before = versions()
+            cargo_before = cargo_versions()
             # The copy shares the checkout's object store: a check in a sandbox reads of it what a check may
             # read of a repository (check_sandbox, git_view), wherever it lies.
             shared = (str(copy_root), _shared_objects(copy_root), copy_head)
@@ -504,6 +548,7 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
                     break
             final_environment = checks_api._environment(scratch, expanded)
             node_after = versions()
+            cargo_after = cargo_versions()
         after = _identity(root, plan, held if before["complete"] else None)
         copy_unchanged = ({name: _file_binding(copy_root / name) for name in copy_binding} == copy_binding
                           and (copy_head is None or _copy_head(copy_root) == copy_at))
@@ -525,6 +570,10 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
             # version before and after, and the same both times.
             metadata_complete = (metadata_complete and bool(node_before) and node_before == node_after
                                  and all(runtime["status"] == "recorded" for runtime in node_before.values()))
+        uses_cargo = any(check["argv"][0] in CARGO_PROGRAMS for check in declared)
+        if uses_cargo:
+            metadata_complete = (metadata_complete and bool(cargo_before) and cargo_before == cargo_after
+                                 and all(runtime["status"] == "recorded" for runtime in cargo_before.values()))
         sound = passed and unchanged and metadata_complete and before["complete"] and after["complete"]
         status = "failed" if not sound else "not_run" if excluded else "passed"
         report = {
@@ -538,11 +587,14 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
             "environment_before": initial_environment, "environment_after": final_environment,
             "environment_metadata_complete": metadata_complete,
             **({"node_runtimes": {"before": node_before, "after": node_after}} if uses_node else {}),
+            **({"cargo_runtimes": {"before": cargo_before, "after": cargo_after}} if uses_cargo else {}),
             "installation_copy": {"files": len(copy_binding), "git_metadata": copy_head is not None,
                                   "unchanged": copy_unchanged},
             "isolation": {"new_venv": created["status"] == "passed", "system_site_packages": False,
                           **({"node_steps": sum(check["argv"][0] in NODE_PROGRAMS for check in declared),
                               "npm_cache_in_scratch": True} if uses_node else {}),
+                          **({"cargo_steps": sum(check["argv"][0] in CARGO_PROGRAMS for check in declared),
+                              "cargo_target_in_environment": True} if uses_cargo else {}),
                           "cwd_outside_checkout": True, "built_from_copy": True,
                           "python_path_inherited_by_default": False,
                           "environment_removed_after_run": True},
@@ -556,6 +608,9 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
                 *(["A step that starts with {node} or {npm} runs the Node found on its PATH, not a fresh one: what "
                    "it installs goes where the step says ({environment} is empty at the start), and node_runtimes "
                    "records which Node and npm ran."] if uses_node else []),
+                *(["A step that starts with {cargo} runs the Cargo found on its PATH, with CARGO_TARGET_DIR in "
+                   "{environment}/cargo-target (discarded with the environment) and cargo_runtimes recording "
+                   "which Cargo ran."] if uses_cargo else []),
             ],
         }
     if destination:

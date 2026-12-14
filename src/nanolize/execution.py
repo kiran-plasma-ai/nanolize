@@ -2187,7 +2187,7 @@ def _wide_executor(executor, wide=True):
 
 def _installation_checks(checks):
     """Owner-authorized installation checks; each starts with {python}, the fresh interpreter, or
-    with {node} or {npm} (workflow.INSTALLATION_PROGRAMS)."""
+    with {node} or {npm} or with {cargo} (workflow.INSTALLATION_PROGRAMS)."""
     checks = [] if checks is None or checks == [] else checks_api._checks(checks)
     workflow.require_installation_programs(checks)
     return checks
