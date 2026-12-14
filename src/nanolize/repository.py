@@ -21,6 +21,7 @@ import tomllib
 from pathlib import Path, PurePosixPath
 
 from .python_analysis import analyze_python
+from .rust_analysis import analyze_rust
 
 SKIP_DIRS = {
     ".git",
@@ -1530,7 +1531,7 @@ def collect_snapshot(
         head, common, unasked = None, None, str(late)
     repository_id = str((root / common).resolve()) if common else str(root)
     excluded = set(exclude_paths or ())
-    warnings, files, analysis, contracts = [], {}, {}, {}
+    warnings, files, analysis, rust_analysis, contracts = [], {}, {}, {}, {}
     findings, notes = [], []
     complete = True
 
@@ -1813,6 +1814,12 @@ def collect_snapshot(
                 found("unparsable", "Python analysis unavailable for " + rel + ": " + type(exc).__name__
                       + ("" if production else " (a file that is no production source, so only noted)"),
                       rel, kind, stops=production, **({"sha256": sha256} if production else {}))
+        elif analyze and path.suffix == ".rs":
+            try:
+                rust_analysis[rel] = analyze_rust(data.decode("utf-8"), rel)
+            except (UnicodeError, ValueError, RecursionError) as exc:
+                found("unparsable", "Rust analysis unavailable for " + rel + ": " + type(exc).__name__,
+                      rel, kind, stops=False)
     if unread:
         sizes = {**{rel: entry["size"] for rel, entry in files.items() if rel not in uncounted}, **unread}
         largest = sorted(sizes.items(), key=lambda item: (-item[1], item[0]))[:5]
@@ -1821,7 +1828,8 @@ def collect_snapshot(
               f"scope, limit {MAX_TOTAL_BYTES}; {len(unread)} of {len(sizes)} such files not read; largest: "
               + ", ".join(f"{rel} ({size} bytes)" for rel, size in largest)
               + "; narrow --scope to complete inspection")
-    source_facts = [f for rel, f in analysis.items() if files[rel]["kind"] == "source"]
+    source_facts = ([f for rel, f in analysis.items() if files[rel]["kind"] == "source"]
+                    + [f for rel, f in rust_analysis.items() if files[rel]["kind"] == "source"])
     functions = [fn for facts in source_facts for fn in facts["functions"]]
     return {
         "schema_version": 1,
@@ -1832,6 +1840,7 @@ def collect_snapshot(
         "files": files,
         "contracts": contracts,
         "analysis": analysis,
+        "rust_analysis": rust_analysis,
         "metrics": {
             "source_files": sum(f["kind"] == "source" for f in files.values()),
             "source_lines": sum(f.get("lines", 0) for f in files.values() if f["kind"] == "source"),

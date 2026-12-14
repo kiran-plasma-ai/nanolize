@@ -82,12 +82,11 @@ def _cycles(snapshot):
     return groups, sum(map(len, graph.values()))
 
 
-def coverage_limitations(suffixes, unmeasured=(), imports_read=()):
-    """Limitations naming the source suffixes static analysis does not parse (only Python is) and
-    the directories the snapshot reports as left out. ``imports_read``:
-    the suffixes of the TypeScript and JavaScript files whose imports a discovery read
-    (capabilities._es_table), which ``suffixes`` then names only for files it did not read."""
-    unsupported, notes = sorted(set(suffixes) - {".py", ".pyi"}), []
+def coverage_limitations(suffixes, unmeasured=(), imports_read=(), rust_read=False):
+    """Limitations naming the source suffixes static analysis does not parse (Python and Rust are) and
+    what was read only for imports. With ``rust_read``, Rust function bodies were analyzed too."""
+    unsupported = sorted(set(suffixes) - {".py", ".pyi"} - ({".rs"} if rust_read else set()))
+    notes = []
     if imports_read:
         notes.append("TypeScript and JavaScript source of a Node package (a package.json above it) is read for its "
                      "imports alone (static_evidence.imports, import_risks); no symbol, registration or entrypoint "
@@ -105,7 +104,9 @@ def inspect_repository(path: str | Path, scope: str = ".", limit: int = 20) -> d
     snapshot = collect_snapshot(path, scope)
     candidates = []
     duplicates = defaultdict(list)
-    for rel, facts in snapshot["analysis"].items():
+    analyzed = [(rel, facts, "Python") for rel, facts in snapshot["analysis"].items()]
+    analyzed += [(rel, facts, "Rust") for rel, facts in snapshot.get("rust_analysis", {}).items()]
+    for rel, facts, language in analyzed:
         if snapshot["files"][rel]["kind"] != "source":
             continue
         for fn in facts["functions"]:
@@ -147,7 +148,7 @@ def inspect_repository(path: str | Path, scope: str = ".", limit: int = 20) -> d
                     "locations": locations[:10],
                     "facts": {"matching_bodies": len(locations), "shown": min(10, len(locations))},
                     "reasons": [
-                        "Function bodies have matching Python ASTs after excluding docstrings"
+                        "Function bodies have matching Python ASTs or normalized Rust bodies after excluding comments"
                     ],
                     "review_hint": "Compare signatures, closures and call sites before sharing an implementation.",
                     "_priority": 20 + len(locations) * 5,
@@ -178,7 +179,7 @@ def inspect_repository(path: str | Path, scope: str = ".", limit: int = 20) -> d
         "Static candidates require review; they do not establish safe deletion or semantic equivalence.",
         "Public Python definitions are an approximate API surface; dynamic exports, reflection and runtime side effects are not resolved.",
         "Exact duplicate bodies may be intentional. Source lines are not a readability score.",
-        *coverage_limitations(suffixes, snapshot.get("unmeasured", ())),
+        *coverage_limitations(suffixes, snapshot.get("unmeasured", ()), rust_read=bool(snapshot.get("rust_analysis"))),
     ]
     return {
         "schema_version": 1,
