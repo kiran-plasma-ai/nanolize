@@ -64,7 +64,7 @@ def _call(settings, result_path, schema_path):
                              processes=session.apart(settings, found))
             session.write(directory / "prompt.txt", text)
             code, stopped = session.run(command, workspace, text, directory / "events.jsonl", seconds, grace=GRACE,
-                                        env=environment)
+                                        env=environment, cli=found[session.CLI])
             parsed = session.read(directory / "events.jsonl")
             for event in parsed["calls"]:
                 session.say(event)

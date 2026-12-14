@@ -74,7 +74,7 @@ _CLASS = re.compile(r"Public class ([A-Za-z_][\w.]*[A-Za-z0-9_])")
 # The ecosystems whose source a conversion reads evidence of (propose). What a project's users rely on is read
 # out of these and of nothing else: a capability whose source is of another language is not declared internal
 # for the want of evidence nobody looked for, and a project that holds none of these is not converted.
-EVIDENCE = (ecosystems.PYTHON, ecosystems.NODE, "rust")
+EVIDENCE = (ecosystems.PYTHON, ecosystems.NODE)
 # The first limitation of a conversion's report, and what it says where ES modules were read as well.
 PYTHON_STATIC = "Static and Python only: nothing of the project ran. Review each capability's entries."
 RUST_STATIC = ("Static: nothing of the project ran. %sOf Rust, %d files were read by their pub items, pub use "
@@ -3667,6 +3667,10 @@ def convert(path, manifest, *, keep_checks=False, carry=True, recover=True, acce
         if not proposal["es_modules"]["files"]:
             report["limitations"] = [static_limitation(proposal["modules"], proposal["es_modules"], read)
                                      if line == PYTHON_STATIC else line for line in report["limitations"]]
+        else:
+            report["limitations"][0] += (
+                f" Of Rust, {read['files']} files were read by their pub items, pub use re-exports and test imports, "
+                f"{read['users']} of them outside the source (tests, examples, benches).")
         if read["entry_points_not_found"]:
             report["limitations"].append(
                 "Cargo.toml names a library path of which no source file was found (rust_modules."

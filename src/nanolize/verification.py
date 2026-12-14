@@ -4469,31 +4469,71 @@ def _confine(cpus):
     return before
 
 
-def _cargo_check(check: dict) -> dict:
-    """Toolchain homes and a shared target directory for a `cargo`/`rustc` check.
+def _prepare_cargo_home(home: Path, host_home: Path, *, writable_cache: bool = False) -> None:
+    """A writable CARGO_HOME borrowing the host's cached .crate files, index and git db read-only,
+    while registry/src (where .crate archives unpack) and Cargo's lock/global-cache database stay
+    writable in ``home``. With ``writable_cache``, only registry/src and the lock database are
+    scratch; the host's registry/cache is left to the caller to mount writable for online fetches."""
+    home.mkdir(parents=True, exist_ok=True)
+    registry = home / "registry"
+    registry.mkdir(exist_ok=True)
+    subs = ("cache",) if writable_cache else ("cache", "index")
+    for sub in subs:
+        cached = host_home / "registry" / sub
+        target = registry / sub
+        if cached.is_dir() and not target.exists() and not target.is_symlink():
+            target.symlink_to(cached, target_is_directory=True)
+    (registry / "src").mkdir(exist_ok=True)
+    git = home / "git"
+    git.mkdir(exist_ok=True)
+    (git / "checkouts").mkdir(exist_ok=True)  # Cargo materializes git checkouts here even offline
+    db = host_home / "git" / "db"
+    if db.is_dir() and not (git / "db").exists() and not (git / "db").is_symlink():
+        (git / "db").symlink_to(db, target_is_directory=True)
+    for config in ("config.toml", "config"):
+        src = host_home / config
+        if src.is_file() and not (home / config).exists():
+            shutil.copyfile(src, home / config)
 
-    check_sandbox gives a confined check an empty HOME (/tmp/home) unless the check states one,
-    so a rustup shim or Cargo would look in /tmp/home/.rustup and /tmp/home/.cargo and find
-    neither its toolchain nor its cached crates. State the account's RUSTUP_HOME and CARGO_HOME
-    (or the check's own) and mount them read-only. Where the manifest declares a cache directory
-    (one writable store per comparison side), every Cargo check of that side shares one
-    CARGO_TARGET_DIR below it instead of recompiling the dependency graph per check.
+
+def _cargo_check(check: dict) -> dict:
+    """Toolchain homes, a writable CARGO_HOME and a shared target directory for a `cargo`/`rustc` check.
+
+    check_sandbox mounts the host file system read-only (`--ro-bind / /`), so pointing CARGO_HOME at
+    the host's ~/.cargo leaves Cargo unable to create `.package-cache` or its global-cache database.
+    RUSTUP_HOME is read-only (a toolchain is never written by a check); CARGO_HOME is a per-run scratch
+    directory borrowing the host's crate cache, index and git db read-only while registry/src, git/checkouts
+    and locks stay writable. (It cannot live under a declared cache directory: check_sandbox mounts the
+    side's store over that path.) Where the manifest declares a cache directory, every Cargo check of
+    that side shares one CARGO_TARGET_DIR below the mounted side store.
     """
     argv = check.get("argv") or ()
     if not argv or PurePosixPath(str(argv[0])).name not in ("cargo", "rustc"):
         return check
     stated = dict(check.get("env") or {})
     assets = list(check.get("assets") or [])
-    for name, default in (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")):
-        value = stated.get(name) or os.environ.get(name) or str(Path.home() / default)
-        if Path(value).is_dir():
-            stated.setdefault(name, value)
-            if value not in assets:
-                assets.append(value)
+    host_rustup = stated.get("RUSTUP_HOME") or os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup")
+    if Path(host_rustup).is_dir():
+        stated.setdefault("RUSTUP_HOME", host_rustup)
+        if host_rustup not in assets:
+            assets.append(host_rustup)
+    host_cargo = stated.get("CARGO_HOME") or os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo")
     caches = check.get("caches") or ()
+    if "CARGO_HOME" not in stated or not (check.get("sandbox") == "none" and "CARGO_HOME" in check.get("env", {})):
+        from . import confinement
+        stated["CARGO_HOME"] = str(Path(confinement.scratch() or tempfile.gettempdir()) / "nanolize-cargo-home")
+        check = {**check, "_cargo_scratch_home": host_cargo}
     if caches and "CARGO_TARGET_DIR" not in stated:
         stated["CARGO_TARGET_DIR"] = str(Path(caches[0]) / "cargo-target")
     return {**check, "env": stated, "assets": assets}
+
+
+def _is_cargo_test(check: dict) -> bool:
+    argv = [str(arg) for arg in check.get("argv") or ()]
+    if not argv or PurePosixPath(argv[0]).name != "cargo":
+        return False
+    head = argv[1:argv.index("--")] if "--" in argv[1:] else argv[1:]
+    return any(arg in ("test", "t") for arg in head if not arg.startswith("-"))
 
 
 _CARGO_TEST_TIME = re.compile(rb"(?m)^(test result: ok\. \d+ passed; \d+ failed; .*?finished in )\d+(?:\.\d+)?s(\b.*)$")
@@ -4556,6 +4596,7 @@ def _run_process(
     done = None  # what removes the check's own places, once it has them
     watch = process = None
     shelved = None  # of a step under limits: the names the memory file system held before it (_memory_files)
+    scratch_cargo = None
     try:
         # A check that is lent a release of the project's own packages says what it read of them
         # (own_release_watch): its Node processes load a recorder and write into a directory of this
@@ -4563,8 +4604,25 @@ def _run_process(
         watch = own_release_watch.begin(root, check, env)
         if watch is not None:
             env, reports = watch.environment, [*reports, watch.directory]
-        command, env, done = check_sandbox.confine(root, check, env, [*reports, *check.get("_writable", [])],
-                                                   check.get("_borrowed"))
+        extra_writable = []
+        try:
+            if check.get("_cargo_scratch_home"):
+                from . import confinement
+                scratch_cargo = Path(tempfile.mkdtemp(prefix="nanolize-cargo-", dir=confinement.scratch()))
+                _prepare_cargo_home(scratch_cargo, Path(check["_cargo_scratch_home"]))
+                env["CARGO_HOME"] = str(scratch_cargo)
+                extra_writable.append(str(scratch_cargo))
+            command, env, done = check_sandbox.confine(
+                root, check, env, [*reports, *check.get("_writable", []), *extra_writable], check.get("_borrowed"))
+        except BaseException:
+            if scratch_cargo is not None:
+                shutil.rmtree(scratch_cargo, ignore_errors=True)
+            raise
+        if scratch_cargo is not None:
+            confine_done = done
+            def done():
+                confine_done()
+                shutil.rmtree(scratch_cargo, ignore_errors=True)
         # A step under limits (limited), and a run that asks what the system counted for it (``_usage``): started
         # through the launcher, a limited one behind the limit of processes. The launcher writes what it found
         # to its end of a pair of sockets of this run's (``heard``: this end, read when the launcher has ended; a
@@ -4776,7 +4834,7 @@ def _run_process(
         if watch is not None:
             raw = watch.unnamed(raw)  # nor the directory of this run's records
         result[name] = raw.decode("utf-8", errors="replace")
-        digest_raw = _unnamed_cargo_time(raw) if check.get("compare") == "output" else raw
+        digest_raw = _unnamed_cargo_time(raw) if check.get("compare") == "output" and _is_cargo_test(check) else raw
         result[name + "_sha256"] = hashlib.sha256(digest_raw).hexdigest()
         if ends[name]:
             result[name + "_tail"] = bytes(ends[name]).decode("utf-8", errors="replace")
@@ -4791,6 +4849,8 @@ def _run_process(
         # The launcher could not make the mounts, so the check's command was never started: no run of the
         # check that failed, but one that could not be launched (as with a program that is not there).
         result.update(status="execution_failed", exit_code=None, error=refused)
+    if scratch_cargo is not None:
+        shutil.rmtree(scratch_cargo, ignore_errors=True)
     lent = check_sandbox.lent_as(done) if done is not None else None
     if lent not in (None, check_sandbox.SANDBOX):
         # How what the check is lent stood in its tree, where no sandbox program mounted it: as it was

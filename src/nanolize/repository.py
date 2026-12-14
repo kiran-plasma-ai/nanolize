@@ -1818,8 +1818,10 @@ def collect_snapshot(
             try:
                 rust_analysis[rel] = analyze_rust(data.decode("utf-8"), rel)
             except (UnicodeError, ValueError, RecursionError) as exc:
-                found("unparsable", "Rust analysis unavailable for " + rel + ": " + type(exc).__name__,
-                      rel, kind, stops=False)
+                production = kind in {"source", "test"} and may_be_production(rel)
+                found("unparsable", "Rust analysis unavailable for " + rel + ": " + type(exc).__name__
+                      + ("" if production else " (a file that is no production source, so only noted)"),
+                      rel, kind, stops=production, **({"sha256": sha256} if production else {}))
     if unread:
         sizes = {**{rel: entry["size"] for rel, entry in files.items() if rel not in uncounted}, **unread}
         largest = sorted(sizes.items(), key=lambda item: (-item[1], item[0]))[:5]

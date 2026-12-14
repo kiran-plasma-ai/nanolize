@@ -82,10 +82,13 @@ def _cycles(snapshot):
     return groups, sum(map(len, graph.values()))
 
 
-def coverage_limitations(suffixes, unmeasured=(), imports_read=(), rust_read=False):
+def coverage_limitations(suffixes, unmeasured=(), imports_read=(), rust_read=False, rust_files=()):
     """Limitations naming the source suffixes static analysis does not parse (Python and Rust are) and
-    what was read only for imports. With ``rust_read``, Rust function bodies were analyzed too."""
-    unsupported = sorted(set(suffixes) - {".py", ".pyi"} - ({".rs"} if rust_read else set()))
+    what was read only for imports. With ``rust_read`` (and ``rust_files`` the analyzed paths), Rust
+    function bodies were analyzed too."""
+    rust_sources = () if rust_read is True else (rust_read or ())
+    rust_complete = bool(rust_read) and all(rel in rust_files for rel in rust_sources)
+    unsupported = sorted(set(suffixes) - {".py", ".pyi"} - ({".rs"} if rust_complete else set()))
     notes = []
     if imports_read:
         notes.append("TypeScript and JavaScript source of a Node package (a package.json above it) is read for its "
@@ -106,7 +109,7 @@ def inspect_repository(path: str | Path, scope: str = ".", limit: int = 20) -> d
     duplicates = defaultdict(list)
     analyzed = [(rel, facts, "Python") for rel, facts in snapshot["analysis"].items()]
     analyzed += [(rel, facts, "Rust") for rel, facts in snapshot.get("rust_analysis", {}).items()]
-    for rel, facts, language in analyzed:
+    for rel, facts, _language in analyzed:
         if snapshot["files"][rel]["kind"] != "source":
             continue
         for fn in facts["functions"]:
@@ -179,7 +182,10 @@ def inspect_repository(path: str | Path, scope: str = ".", limit: int = 20) -> d
         "Static candidates require review; they do not establish safe deletion or semantic equivalence.",
         "Public Python definitions are an approximate API surface; dynamic exports, reflection and runtime side effects are not resolved.",
         "Exact duplicate bodies may be intentional. Source lines are not a readability score.",
-        *coverage_limitations(suffixes, snapshot.get("unmeasured", ()), rust_read=bool(snapshot.get("rust_analysis"))),
+        *coverage_limitations(suffixes, snapshot.get("unmeasured", ()),
+                              rust_read=[rel for rel, f in snapshot["files"].items()
+                                         if f["kind"] == "source" and rel.endswith(".rs")],
+                              rust_files=snapshot.get("rust_analysis", {})),
     ]
     return {
         "schema_version": 1,

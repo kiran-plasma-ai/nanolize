@@ -70,7 +70,7 @@ def _call(settings, result_path, schema_path):
                 session.write(directory / "prompt.txt", text)
             log = directory / ("events.jsonl" if attempt == 1 else "events-retry1.jsonl")
             code, stopped = session.run(command, workspace, text, log, max(SHORTEST, deadline - time.monotonic()),
-                                        grace=GRACE, env=environment)
+                                        grace=GRACE, env=environment, cli=found[session.CLI])
             parsed = session.read(log)
             ended = session.finished(code, parsed["result"])
             model, said = parsed["model"] or model, parsed["said"]

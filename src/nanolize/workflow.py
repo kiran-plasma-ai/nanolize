@@ -426,7 +426,7 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
         results = []
         initial_environment = final_environment = None
         node_programs, node_before, node_after, missing = {}, {}, {}, set()
-        cargo_programs, cargo_before, cargo_after, cargo_env = {}, {}, {}, {}
+        cargo_programs, cargo_before, cargo_after = {}, {}, {}
         if (created["status"] == "passed" and executable.is_file()) if uses_python else True:
             replacements = {"repo": str(copy_project), "environment": str(environment),
                             **({"python": str(executable)} if uses_python else {})}
@@ -456,18 +456,21 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
                     if cargo is None:
                         missing.add(declaration["name"])
                     else:
-                        cargo_programs[os.path.abspath(cargo)] = search
                         own["cargo"] = os.path.abspath(cargo)
                         stated = check.get("env", {})
                         host_cargo_home = Path(stated.get("CARGO_HOME") or os.environ.get("CARGO_HOME")
                                                or (Path.home() / ".cargo"))
                         added = {**added, "CARGO_TARGET_DIR": str(environment / "cargo-target"),
                                  "CARGO_HOME": str(environment / "cargo-home")}
-                        for name in ("CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"):
+                        step_cargo_env = {}
+                        for name in ("RUSTUP_HOME", "RUSTUP_TOOLCHAIN"):
                             value = stated.get(name) or os.environ.get(name)
                             if value:
                                 added[name] = value
-                                cargo_env[name] = value
+                                step_cargo_env[name] = value
+                        cargo_programs[(os.path.abspath(cargo), search)] = step_cargo_env
+                        if stated.get("CARGO_HOME") and check.get("sandbox") == "none":
+                            added["CARGO_HOME"] = stated["CARGO_HOME"]
                         for cache_home in (host_cargo_home, Path(added["RUSTUP_HOME"]) if added.get("RUSTUP_HOME") else None):
                             if cache_home is not None and cache_home.is_dir():
                                 check["assets"] = list(dict.fromkeys([*(check.get("assets") or []), str(cache_home)]))
@@ -476,15 +479,17 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
                 # An installation step fetches what the build requires: it keeps the network where it runs
                 # confined (check_sandbox) unless it says otherwise. The rest of the sandbox holds for it.
                 check.setdefault("network", True)
-                if declaration["argv"][0] in CARGO_PROGRAMS and not check["network"] and "CARGO_HOME" not in stated:
-                    # Offline step: reuse the host's cached crates read-only while Cargo's lock and
-                    # global-cache database stay in the writable scratch CARGO_HOME.
+                if declaration["argv"][0] in CARGO_PROGRAMS and added.get("CARGO_HOME") == str(environment / "cargo-home"):
+                    # Scratch CARGO_HOME: Cargo's lock and global-cache database stay writable here;
+                    # cached .crate files/index/git are borrowed from the host's CARGO_HOME.
+                    from .verification import _prepare_cargo_home
                     scratch_home = Path(added["CARGO_HOME"])
-                    scratch_home.mkdir(parents=True, exist_ok=True)
-                    for sub in ("registry", "git"):
-                        cached = host_cargo_home / sub
-                        if cached.is_dir() and not (scratch_home / sub).exists():
-                            (scratch_home / sub).symlink_to(cached, target_is_directory=True)
+                    online = bool(check["network"]) and check.get("sandbox") != "none"
+                    _prepare_cargo_home(scratch_home, host_cargo_home, writable_cache=online)
+                    if online:
+                        shared = [host_cargo_home / "registry" / "cache", host_cargo_home / "git" / "db"]
+                        check["_writable"] = list(dict.fromkeys([
+                            *(check.get("_writable") or []), *(str(p) for p in shared if p.is_dir())]))
                 if added or "env" in check:
                     check["env"] = {**added, **check.get("env", {})}
                 from .capability_verification import with_directories
@@ -500,9 +505,9 @@ def check_installation(path, checks, output=None, python_executable=None, allow_
 
             def cargo_versions():
                 return {program: _program_version(
-                    program, {**probe, **cargo_env,
+                    program, {**probe, **step_env,
                               "PATH": os.path.dirname(program) + os.pathsep + search})
-                    for program, search in sorted(cargo_programs.items())}
+                    for (program, search), step_env in sorted(cargo_programs.items())}
             node_before = versions()
             cargo_before = cargo_versions()
             # The copy shares the checkout's object store: a check in a sandbox reads of it what a check may

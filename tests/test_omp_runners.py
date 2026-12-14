@@ -205,6 +205,38 @@ class OmpSessionConfigTests(unittest.TestCase):
         self.assertFalse(session.finished(0, err_parsed["result"]))
         self.assertIn("402 insufficient_balance", err_parsed["said"])
 
+    def test_aborted_agent_end_is_an_error_even_with_exit_zero(self):
+        log = self.root / "aborted.jsonl"
+        log.write_text("\n".join(json.dumps(e) for e in [
+            _assistant_event("partial", stop="aborted"),
+            {"type": "agent_end", "aborted": True},
+        ]) + "\n")
+        parsed = session.read(log)
+        self.assertTrue(parsed["from_result"])
+        self.assertFalse(session.finished(0, parsed["result"]))
+        self.assertEqual(parsed["result"]["subtype"], "error")
+
+    def test_stage_auth_uses_validated_cli_and_scrubs_private_env(self):
+        fake_omp = self.root / "validated-omp"
+        fake_omp.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1 $2" = "auth export" ]; then echo "{}"; exit 0; fi\n'
+            'if [ "$1 $2" = "auth import" ]; then\n'
+            '  cat >/dev/null\n'
+            '  [ -z "$NANOLIZE_PRIVATE_PATHS" ] && [ -z "$NANOLIZE_PRIVATE_PATHS_JSON" ] || exit 9\n'
+            '  touch "$PI_CODING_AGENT_DIR/agent.db"\n'
+            "fi\n")
+        fake_omp.chmod(0o755)
+        source_dir = self.root / "src-agent"
+        source_dir.mkdir()
+        (source_dir / "agent.db").write_bytes(b"cipher")
+        with mock.patch.object(session, "config", return_value=source_dir), \
+                mock.patch.object(session, "lodging", return_value=self.root / "lodge"), \
+                mock.patch.dict(os.environ, {"NANOLIZE_PRIVATE_PATHS": "/secret",
+                                             "NANOLIZE_PRIVATE_PATHS_JSON": '["/secret"]'}):
+            session._stage_auth(cli=str(fake_omp))
+        self.assertTrue((self.root / "lodge" / ".omp" / "agent" / "agent.db").is_file())
+
     def test_read_clears_transient_error_after_auto_retry_recovery(self):
         log = self.root / "recovered.jsonl"
         events = [

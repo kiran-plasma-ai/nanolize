@@ -19,7 +19,9 @@ from .rust_contract import _IDENT, _lex, _matching_brace
 
 _FN_RE = re.compile(r"\bfn\s+(" + _IDENT + r")\b")
 _IMPL_RE = re.compile(r"\bimpl(?:\s*<[^>]*>)?\s+([^{;]+?)(?:\s+for\s+([^{;]+?))?\s*\{")
-_BRANCH_RE = re.compile(r"\b(?:if|while|for)\b|=>|&&|\|\||\?(?!\s*(?:Sized|Send|Sync|Copy|Clone|Drop|Default)\b)|\blet\b[^;{}]*\belse\b")
+_BRANCH_RE = re.compile(r"\b(?:if|while|for)\b|=>|\?(?!\s*(?:Sized|Send|Sync|Copy|Clone|Drop|Default)\b)|\blet\b[^;{}]*\belse\b")
+_BOOL_OP_RE = re.compile(r"&&|\|\|")
+_CLOSURE_PREV_WORDS = frozenset(("return", "move", "async", "else", "in", "let", "mut", "yield"))
 _NODE_RE = re.compile(r"[;{}]|\b(?:let|if|match|while|for|return|break|continue)\b")
 _COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 _WS_RE = re.compile(r"\s+")
@@ -61,9 +63,30 @@ def _skip_fn(code, start):
     return len(code)
 
 
+def _count_bool_ops(body_code, body_source):
+    """Count infix `&&` / `||` short-circuit branches, excluding zero-argument closures (`|| expr`,
+    `move || expr`, `Some(|| expr)`, `let f = || ...`). A string literal blanked by `_lex` still
+    counts as an operand when the raw text before the operator ends in a quote."""
+    total = 0
+    for match in _BOOL_OP_RE.finditer(body_code):
+        before = body_code[:match.start()].rstrip()
+        if match.group(0) == "||":
+            if not before:
+                continue
+            if before[-1] in "(,={;[:>":
+                if not body_source[:match.start()].rstrip().endswith(('"', "#", "'")):
+                    continue
+            else:
+                word = re.search(r"([A-Za-z_]\w*)\W*$", before)
+                if word and word.group(1) in _CLOSURE_PREV_WORDS:
+                    continue
+        total += 1
+    return total
+
+
 def _facts(body_code, body_source):
     """(branches, max control-flow nesting, node count, normalized body hash)."""
-    branches = len(_BRANCH_RE.findall(body_code))
+    branches = len(_BRANCH_RE.findall(body_code)) + _count_bool_ops(body_code, body_source)
     nesting = max_nesting = parens = 0
     stack = []  # True for a control-flow block, False for any other brace block
     # Walk control keywords and braces: a control keyword arms the next `{` at the same paren depth.
@@ -75,8 +98,9 @@ def _facts(body_code, body_source):
         elif token in ("if", "while", "for", "loop", "match", "unsafe"):
             armed.append((parens, True))
         elif token == "else":
-            # `else if` is the next if's own branch; a bare `else {` continues the control block.
-            armed.append((parens, True))
+            # `else if` arms on its own `if`; only a bare `else {` arms here.
+            if not re.match(r"\s*if\b", body_code[match.end():]):
+                armed.append((parens, True))
         elif token == "{":
             is_control = bool(armed) and armed[-1][0] == parens
             if is_control:

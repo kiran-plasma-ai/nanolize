@@ -230,14 +230,15 @@ def _write_private(dst, data):
     os.chmod(dst, 0o600)
 
 
-def _stage_auth():
+def _stage_auth(cli=None):
     """Stage OMP provider config and credentials into the session's ephemeral home dir.
 
     On a host with an OS keyring, `agent.db` holds only ciphertext or no key at all, and the sandbox
     keeps the keyring out. Moving credentials through `omp auth export` → `omp auth import -` with
     `OMP_AUTH_ENCRYPT=false` writes a self-contained `agent.db` without putting plaintext JSON on
     disk. If `omp auth` is unavailable, fall back to copying `agent.db` as it is. Saved sessions,
-    caches and owner extensions are never copied into the sandbox."""
+    caches and owner extensions are never copied into the sandbox. ``cli`` is the OMP binary already
+    validated by ``programs()`` (never a fresh unguarded PATH lookup)."""
     source_dir = config()
     target_dir = lodging() / ".omp" / "agent"
     target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -251,20 +252,27 @@ def _stage_auth():
         except OSError as error:
             raise Refused("A session's copy of OMP's " + name + " cannot be written ("
                           + type(error).__name__ + "); no session was started") from None
-    cli = shutil.which(CLI)
+    if cli is None:
+        absolute = os.pathsep.join(entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+                                   if os.path.isabs(entry))
+        cli = shutil.which(CLI, path=absolute) if absolute else None
     exported = None
     if cli is not None and (source_dir / "agent.db").is_file():
         try:
-            done = subprocess.run([cli, "auth", "export"], capture_output=True, timeout=60)
+            done = subprocess.run([cli, "auth", "export"], capture_output=True, timeout=60,
+                                  stdin=subprocess.DEVNULL, cwd=str(lodging()))
             if done.returncode == 0 and done.stdout.strip():
                 exported = done.stdout
         except (OSError, subprocess.TimeoutExpired):
             exported = None
     if exported is not None:
         try:
+            clean_env = {name: value for name, value in os.environ.items()
+                         if name not in (confinement.PRIVATE, confinement.PRIVATE_JSON)}
             imported = subprocess.run(
                 [cli, "auth", "import", "-"], input=exported, capture_output=True, timeout=60,
-                env={**os.environ, "OMP_AUTH_ENCRYPT": "false", "PI_CODING_AGENT_DIR": str(target_dir)})
+                cwd=str(lodging()),
+                env={**clean_env, "OMP_AUTH_ENCRYPT": "false", "PI_CODING_AGENT_DIR": str(target_dir)})
             if imported.returncode == 0 and (target_dir / "agent.db").is_file():
                 os.chmod(target_dir / "agent.db", 0o600)
                 return
@@ -438,10 +446,10 @@ def command(settings, tools, found):
                "--offline", "--tools", tools])
 
 
-def run(argv, workspace, text, log, seconds, *, grace=20, env=None):
+def run(argv, workspace, text, log, seconds, *, grace=20, env=None, cli=None):
     """Stage OMP auth when sandboxed, then run through the shared socketpair + subreaper keeper."""
     if env is not None and env.get("PI_CODING_AGENT_DIR") == str(home() / ".omp" / "agent"):
-        _stage_auth()
+        _stage_auth(cli=cli)
     return shared.run(argv, workspace, text, log, seconds, grace=grace, env=env)
 
 
@@ -573,6 +581,8 @@ def read(log, lent=()):
         elif kind == "agent_end":
             # OMP omits willRetry on the final agent_end and emits no agent_settled;
             # only an explicit willRetry=True still has another attempt coming.
+            if event.get("aborted") is True:
+                aborted = True
             if event.get("willRetry") is not True:
                 settled = True
         elif kind == "agent_settled":

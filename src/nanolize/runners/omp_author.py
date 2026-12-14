@@ -81,7 +81,8 @@ def _call(settings):
             if attempt == 1:
                 session.write(directory / "prompt.txt", text)
             log = directory / ("events.jsonl" if attempt == 1 else "events-retry%d.jsonl" % (attempt - 1))
-            code, stopped = session.run(command, workspace, text, log, left, grace=GRACE, env=environment)
+            code, stopped = session.run(command, workspace, text, log, left, grace=GRACE, env=environment,
+                                        cli=found[session.CLI])
             parsed = session.read(log, lent)
             opened |= parsed["opened"]
             succeeded = session.finished(code, parsed["result"])
