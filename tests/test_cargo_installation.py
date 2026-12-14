@@ -121,6 +121,25 @@ class CargoOutputComparisonTests(unittest.TestCase):
         self.assertNotEqual(self.run_summary("0.21", passed=23)["stdout_sha256"],
                             self.run_summary("0.21", passed=22)["stdout_sha256"])
 
+    def test_cargo_check_sets_toolchain_homes_and_shared_side_target_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            rustup, cargo_home, cache = home / "rustup", home / "cargo", home / "cache"
+            for path in (rustup, cargo_home, cache):
+                path.mkdir()
+            check = {"name": "t", "argv": ["cargo", "test", "--offline"], "compare": "exit",
+                     "env": {"RUSTUP_HOME": str(rustup), "CARGO_HOME": str(cargo_home)},
+                     "caches": [str(cache)]}
+            prepared = verification._cargo_check(check)
+            self.assertEqual(prepared["env"]["CARGO_TARGET_DIR"], str(cache / "cargo-target"))
+            self.assertIn(str(rustup), prepared["assets"])
+            self.assertIn(str(cargo_home), prepared["assets"])
+            # A check's explicit target dir and non-Cargo commands are left untouched.
+            explicit = {**check, "env": {**check["env"], "CARGO_TARGET_DIR": "/tmp/custom"}}
+            self.assertEqual(verification._cargo_check(explicit)["env"]["CARGO_TARGET_DIR"], "/tmp/custom")
+            plain = {"name": "p", "argv": ["pytest", "-q"]}
+            self.assertIs(verification._cargo_check(plain), plain)
+
 
 if __name__ == "__main__":
     unittest.main()

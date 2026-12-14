@@ -3682,7 +3682,7 @@ def _run_check_once(root: Path, check: dict, started: float | None = None, track
             _without_case_evidence(result)
         return result
     if "runtime" not in check:
-        return _run_process(root, check)
+        return _run_process(root, _cargo_check(check))
     from . import confinement
     with tempfile.TemporaryDirectory(prefix="nanolize-runtime-", dir=confinement.scratch()) as directory:
         report = Path(directory) / "runtime.json"
@@ -4467,6 +4467,33 @@ def _confine(cpus):
     except (OSError, ValueError):
         return None
     return before
+
+
+def _cargo_check(check: dict) -> dict:
+    """Toolchain homes and a shared target directory for a `cargo`/`rustc` check.
+
+    check_sandbox gives a confined check an empty HOME (/tmp/home) unless the check states one,
+    so a rustup shim or Cargo would look in /tmp/home/.rustup and /tmp/home/.cargo and find
+    neither its toolchain nor its cached crates. State the account's RUSTUP_HOME and CARGO_HOME
+    (or the check's own) and mount them read-only. Where the manifest declares a cache directory
+    (one writable store per comparison side), every Cargo check of that side shares one
+    CARGO_TARGET_DIR below it instead of recompiling the dependency graph per check.
+    """
+    argv = check.get("argv") or ()
+    if not argv or PurePosixPath(str(argv[0])).name not in ("cargo", "rustc"):
+        return check
+    stated = dict(check.get("env") or {})
+    assets = list(check.get("assets") or [])
+    for name, default in (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")):
+        value = stated.get(name) or os.environ.get(name) or str(Path.home() / default)
+        if Path(value).is_dir():
+            stated.setdefault(name, value)
+            if value not in assets:
+                assets.append(value)
+    caches = check.get("caches") or ()
+    if caches and "CARGO_TARGET_DIR" not in stated:
+        stated["CARGO_TARGET_DIR"] = str(Path(caches[0]) / "cargo-target")
+    return {**check, "env": stated, "assets": assets}
 
 
 _CARGO_TEST_TIME = re.compile(rb"(?m)^(test result: ok\. \d+ passed; \d+ failed; .*?finished in )\d+(?:\.\d+)?s(\b.*)$")
