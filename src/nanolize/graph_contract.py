@@ -74,9 +74,12 @@ _CLASS = re.compile(r"Public class ([A-Za-z_][\w.]*[A-Za-z0-9_])")
 # The ecosystems whose source a conversion reads evidence of (propose). What a project's users rely on is read
 # out of these and of nothing else: a capability whose source is of another language is not declared internal
 # for the want of evidence nobody looked for, and a project that holds none of these is not converted.
-EVIDENCE = (ecosystems.PYTHON, ecosystems.NODE)
+EVIDENCE = (ecosystems.PYTHON, ecosystems.NODE, "rust")
 # The first limitation of a conversion's report, and what it says where ES modules were read as well.
 PYTHON_STATIC = "Static and Python only: nothing of the project ran. Review each capability's entries."
+RUST_STATIC = ("Static: nothing of the project ran. %sOf Rust, %d files were read by their pub items, pub use "
+               "re-exports and test imports, %d of them outside the source (tests, examples, benches). "
+               "%sReview each capability's entries.")
 # The same where TypeScript or JavaScript was read (static_limitation): what was read of which language.
 ES_STATIC = ("Static: nothing of the project ran. %sOf TypeScript and JavaScript, %d files were read by their imports "
              "and exports, %d of them outside the source (tests, examples, scripts): an export is in the contract "
@@ -96,11 +99,15 @@ ES_CHECKS = ("A check whose command names test files of TypeScript or JavaScript
              "the contract all the same where a file outside the source imports it.")
 
 
-def static_limitation(modules, es):
+def static_limitation(modules, es, rs=None):
     """The first limitation of a conversion's report: that nothing ran, and what was read of which
-    language. PYTHON_STATIC, as it always was, where no TypeScript or JavaScript file was read (``es``: the
-    proposal's ``es_modules``); ``modules``: how many Python modules were read. Where both were read it
-    says what that changes for a capability (BOTH_READ)."""
+    language. PYTHON_STATIC, as it always was, where no TypeScript, JavaScript or Rust file was read
+    (``es``: the proposal's ``es_modules``, ``rs``: its ``rust_modules``); ``modules``: how many
+    Python modules were read. Where ES modules were read it says what that changes (BOTH_READ)."""
+    if rs and rs.get("files") and not (es and es.get("files")):
+        python = ("Of Python, %d modules were read for their public names. " % modules if modules
+                  else "")
+        return RUST_STATIC % (python, rs["files"], rs["users"], "" if modules else "No other language was read. ")
     if not es or not es.get("files"):
         return PYTHON_STATIC
     python = ("Of Python, %d modules were read for their public names. " % modules if modules
@@ -112,7 +119,7 @@ STRUCTURE_STANDS = ("Everything its %s source files define, under the names and 
                     "evidence of what users rely on is read of such source, so its structure stands as its own checks see it.")
 # What a conversion's report says where it converted nothing. %s: the suffixes of the capabilities' source.
 NOT_CONVERTED = ("Nothing was converted: the capabilities of this manifest own %s source, and the conversion reads "
-                 "evidence of what users rely on out of Python, TypeScript and JavaScript source alone. The manifest "
+                 "evidence of what users rely on out of Python, TypeScript, JavaScript and Rust source alone. The manifest "
                  "written is the one given, with the keep list applied: no contract was added to it, and a capability "
                  "that declares none holds its author to the original's structure, as the project's own checks need "
                  "it. Give the author its knowledge (build_agent_knowledge).")
@@ -346,7 +353,8 @@ def notice(plan):
     original's measured source holds no Python file and no TypeScript or JavaScript file: the conversion reads
     evidence of nothing else (EVIDENCE) and converts no such project, and a designed test enters through
     Python's names and programs or through an ES module's exports."""
-    if not any(name.endswith(".py") for name in plan["inventory"]) and not ecosystems.has_source(plan["inventory"], ecosystems.NODE):
+    if (not any(name.endswith((".py", ".rs")) for name in plan["inventory"])
+            and not ecosystems.has_source(plan["inventory"], ecosystems.NODE)):
         return None
     if not enabled(plan["manifest"]):
         return NO_CONTRACT_NOTICE
@@ -2447,8 +2455,10 @@ def propose(path, manifest):
     # kernel or a stylesheet beside Python is internal where nothing shows a user of it (the rule for
     # leaf_test_validity.nothing_to_knock_out has the same bound).
     languages = {} if ecosystems.has_python(inventory) else {
-        capability: (any(ecosystems.has_source(names, kind) for kind in EVIDENCE),
-                     sorted({PurePosixPath(name).suffix.lower() for name in names if ecosystems.of_path(name) not in EVIDENCE}))
+        capability: (any(ecosystems.has_source(names, kind) for kind in EVIDENCE)
+                     or any(name.endswith(".rs") for name in names),
+                     sorted({PurePosixPath(name).suffix.lower() for name in names
+                             if ecosystems.of_path(name) not in EVIDENCE and not name.endswith(".rs")}))
         for capability, names in owned.items()}
     texts = _sources(root, every)
     seen = imported_modules(texts.values())  # how the project's own files spell its modules
@@ -2624,6 +2634,12 @@ def propose(path, manifest):
         for entry in es["entries"][capability]:
             if capability in proposed:
                 add(capability, [entry])
+    from . import rust_contract
+    rs = rust_contract.evidence(root, every, inventory, owner)
+    for capability in sorted(rs["entries"]):
+        for entry in rs["entries"][capability]:
+            if capability in proposed:
+                add(capability, [entry])
     # A capability that owns source no evidence is read of (in a project without Python): that source's
     # structure is its contract, in words, before whatever is read of it, so that no bound cuts it.
     unread = {key: found[1] for key, found in sorted(languages.items()) if found[1]}
@@ -2710,6 +2726,8 @@ def propose(path, manifest):
             # The files outside the source that reading took evidence from: the test files of a check that
             # names them were read (convert: such a check is no check that was not inspected).
             "es_users": es["user_files"],
+            "rust_modules": {key: value for key, value in rs.items() if key not in ("entries", "user_files")},
+            "rust_users": rs["user_files"],
             # In a project without Python source: which capabilities own source this reading takes evidence
             # from (EVIDENCE), and which own source of another kind, each with that source's suffixes: convert
             # declares none of those internal, and what a capability owns of it keeps its structure. Both are
@@ -3628,7 +3646,8 @@ def convert(path, manifest, *, keep_checks=False, carry=True, recover=True, acce
         # What the conversion read of the project's TypeScript and JavaScript (es_contract.evidence): the files,
         # the exports fixed, the package's entry points, and the private names a test takes, which are fixed too.
         read = report["es_modules"] = proposal["es_modules"]
-        report["limitations"] = [static_limitation(proposal["modules"], read) if line == PYTHON_STATIC else line
+        report["limitations"] = [static_limitation(proposal["modules"], read, proposal.get("rust_modules"))
+                                 if line == PYTHON_STATIC else line
                                  for line in report["limitations"]] + [ES_CHECKS] + [
             "Of TypeScript and JavaScript an export's name is fixed, for the file a user takes it from: the members of "
             "a class or of a namespace are not listed, and what a file does when it is imported for its effect is "
@@ -3642,6 +3661,19 @@ def convert(path, manifest, *, keep_checks=False, carry=True, recover=True, acce
                 "Some imports of the project's tests and scripts were not followed to a file (es_modules.unfollowed: an "
                 "alias of a tsconfig, a path no file answers): the capabilities they could reach keep their structure "
                 "(es_modules.unfollowed_capabilities), since any of their exports may be taken.")
+    if proposal.get("rust_modules", {}).get("files"):
+        read = report["rust_modules"] = proposal["rust_modules"]
+        if not proposal["es_modules"]["files"]:
+            report["limitations"] = [static_limitation(proposal["modules"], proposal["es_modules"], read)
+                                     if line == PYTHON_STATIC else line for line in report["limitations"]]
+        if read["entry_points_not_found"]:
+            report["limitations"].append(
+                "Cargo.toml names a library path of which no source file was found (rust_modules."
+                "entry_points_not_found): what users reach through it is fixed only where a test takes it.")
+        if read["unresolved"]:
+            report["limitations"].append(
+                "Some imports of the project's tests and examples were not resolved to a public item "
+                "(rust_modules.unresolved).")
     if proposal["truncated_names"]:
         # The exports of ES modules that did not fit a capability's list, by capability (at most MAX_CUT_NAMED
         # each; ``truncated`` has the count): the capability's last entry says that they stand as they are.
