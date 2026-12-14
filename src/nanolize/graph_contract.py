@@ -2454,11 +2454,14 @@ def propose(path, manifest):
     # In a project that holds Python source every capability is judged as it always was: a shell script, a C
     # kernel or a stylesheet beside Python is internal where nothing shows a user of it (the rule for
     # leaf_test_validity.nothing_to_knock_out has the same bound).
+    from . import rust_contract
+    rs = rust_contract.evidence(root, every, inventory, owner)
+    rs_covered = set(rs["covered_files"])
     languages = {} if ecosystems.has_python(inventory) else {
         capability: (any(ecosystems.has_source(names, kind) for kind in EVIDENCE)
-                     or any(name.endswith(".rs") for name in names),
+                     or any(name in rs_covered for name in names),
                      sorted({PurePosixPath(name).suffix.lower() for name in names
-                             if ecosystems.of_path(name) not in EVIDENCE and not name.endswith(".rs")}))
+                             if ecosystems.of_path(name) not in EVIDENCE and name not in rs_covered}))
         for capability, names in owned.items()}
     texts = _sources(root, every)
     seen = imported_modules(texts.values())  # how the project's own files spell its modules
@@ -2634,8 +2637,6 @@ def propose(path, manifest):
         for entry in es["entries"][capability]:
             if capability in proposed:
                 add(capability, [entry])
-    from . import rust_contract
-    rs = rust_contract.evidence(root, every, inventory, owner)
     for capability in sorted(rs["entries"]):
         for entry in rs["entries"][capability]:
             if capability in proposed:

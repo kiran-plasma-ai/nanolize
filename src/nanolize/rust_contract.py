@@ -338,7 +338,8 @@ def evidence(root, every, inventory, owner):
     """The entries a conversion proposes for a Rust crate: {"entries": {capability: [entries]}, ...}."""
     empty = {"entries": {}, "user_files": [], "files": 0, "users": 0, "names": 0, "programs": [],
              "entry_points": [], "entry_points_not_found": [], "private_names": [], "unresolved": [],
-             "unwritten": [], "unfollowed": [], "unfollowed_capabilities": [], "unreadable": []}
+             "unwritten": [], "unfollowed": [], "unfollowed_capabilities": [], "unreadable": [],
+             "covered_files": []}
     manifest = _read_manifest(root)
     if manifest is None:
         return {**empty, "unreadable": ["Cargo.toml"]}
@@ -410,4 +411,5 @@ def evidence(root, every, inventory, owner):
         "entry_points_not_found": [] if lib_read else [manifest["lib"]],
         "private_names": [], "unresolved": sorted(set(unresolved))[:MAX_LISTED],
         "unwritten": [], "unfollowed": [], "unfollowed_capabilities": [], "unreadable": unreadable,
+        "covered_files": sorted(rust_files),
     }
