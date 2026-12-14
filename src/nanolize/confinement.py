@@ -59,7 +59,7 @@ OWNERS = (".ssh", ".gnupg", ".pki", ".aws", ".azure", ".oci", ".kube", ".docker"
           ".bash_history", ".zsh_history", ".zhistory", ".histfile", ".python_history", ".local/share/fish/fish_history",
           ".psql_history", ".mysql_history", ".sqlite_history", ".node_repl_history", ".lesshst", ".viminfo",
           ".ipython",
-          ".codex", ".gemini", ".claude", ".claude.json", ".claude.json.backup", ".pi", ".cursor", ".config/Cursor", ".copilot",
+          ".codex", ".gemini", ".claude", ".claude.json", ".claude.json.backup", ".pi", ".omp", ".cursor", ".config/Cursor", ".copilot",
           ".config/github-copilot", ".config/opencode", ".local/share/opencode", ".aider.conf.yml",
           ".aider.chat.history.md", ".aider.input.history", ".continue", ".codeium", ".windsurf", ".qwen", ".kiro",
           ".cline", ".openhands", ".config/goose", ".local/share/goose", ".config/amp", ".amp")
@@ -136,6 +136,14 @@ def pi_config():
     directory."""
     named = os.environ.get("PI_CODING_AGENT_DIR")
     return Path(os.path.abspath(named)) if named else Path.home() / ".pi" / "agent"
+
+
+def omp_config():
+    """OMP's own agent directory of the account, where it keeps config.yml, models.yml, agent.db and
+    saved sessions: PI_CODING_AGENT_DIR (honored by OMP) as this process has it, else ``.omp/agent``
+    in the home directory."""
+    named = os.environ.get("PI_CODING_AGENT_DIR")
+    return Path(os.path.abspath(named)) if named else Path.home() / ".omp" / "agent"
 
 
 def adapters():
@@ -249,7 +257,7 @@ def kept_back():
     where the account's and the machine's services listen (SOCKETS, SERVICES, and where the
     environment says a terminal multiplexer listens), through which a program can be started
     outside the sandbox. One that does not exist needs no mount."""
-    places = [Path.home() / name for name in OWNERS] + [claude_config(), pi_config()]
+    places = [Path.home() / name for name in OWNERS] + [claude_config(), pi_config(), omp_config()]
     places += [Path(root) / name for root in ("/run", "/var/run") for name in SERVICES]
     # No account number on Windows: nothing is confined there, and the list is still asked for
     # (codex_boundary.logins is, before it is known that no Codex command is rewritten).

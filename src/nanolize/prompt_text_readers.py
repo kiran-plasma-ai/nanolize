@@ -1954,6 +1954,30 @@ READERS = {
         "_call|Pi session did not write": "status",
         "main": "people",  # the program name in the adapter's command-line help
     },
+    "runners/_omp_session.py": {
+        "programs": "error",  # a line on the adapter's standard error, kept in the harness's log of the call
+    },
+    "runners/omp_author.py": {
+        # runners/omp_author.py _call: the time line before the prompt
+        "_call|Session started": "author prompt part",
+    },
+    "runners/omp_controller.py": {
+        # runners/omp_controller.py _call: the reminder after the prompt for a second session
+        "_call|\nYour previous final message": "controller,review_chat prompt part",
+        # the message of the adapter's error event for the harness (_omp_session.failed)
+        "_call|OMP session did not return": "status",
+        # runners/omp_controller.py _call: the time line before the prompt
+        "_call|Round started": "controller,review_chat prompt part",
+        "main": "people",  # the program name in the adapter's command-line help
+    },
+    "runners/omp_role.py": {
+        # runners/omp_role.py _call appends it to the prompt from stdin; the adapter serves the roles that answer
+        # with one JSON object
+        "_call": "test_designer,test_reviewer,examiner,solver,judge prompt part",
+        # the message of the adapter's error event for the harness (_omp_session.failed)
+        "_call|OMP session did not write": "status",
+        "main": "people",  # the program name in the adapter's command-line help
+    },
     "scope_baseline.py": {
         # why a kept TypeScript or JavaScript file was not read to its end: the reason of an unread file in the
         # record of a job's scope baseline (scope_baseline.py strip's unread_why, job_tools/freeze.py)

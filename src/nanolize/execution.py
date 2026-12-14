@@ -61,8 +61,8 @@ from .execution_backends import (execution_backend as make_backend, normalize_ba
 JOB_ID = re.compile(r"[a-f0-9]{32}\Z")
 # What a job's branch is named before the job's id: after the coding agent that writes the result, as
 # that agent names the branches it makes itself. The first unless the author is one of nanolize's own
-# adapters (Claude Code, Antigravity CLI, Pi), each of which has its own.
-BRANCH_PREFIXES = ("codex/nanolize-", "claude/nanolize-", "agy/nanolize-", "pi/nanolize-")
+# adapters (Claude Code, Antigravity CLI, Pi, OMP), each of which has its own.
+BRANCH_PREFIXES = ("codex/nanolize-", "claude/nanolize-", "agy/nanolize-", "pi/nanolize-", "omp/nanolize-")
 # The author is untrusted: no plugins or apps, so it never gets the owner's MCP tools (nanolize's
 # own, which can read the original, or connectors such as mail); the owner's login and model stay.
 DEFAULT_RUNNER = ["codex", "exec", "--json", "--disable", "plugins", "--disable", "apps", "--sandbox", "workspace-write",
@@ -4522,9 +4522,10 @@ def _checks_phase(root, checks, paths, destination, *, on_node=False, manifest=N
 def job_branch(runner_argv, job_id):
     """The branch the job ``job_id`` commits its result on, for the author command ``runner_argv``:
     ``claude/nanolize-<job id>`` for nanolize's Claude Code adapters, ``agy/nanolize-<job id>`` for
-    nanolize's Antigravity CLI adapters, ``pi/nanolize-<job id>`` for nanolize's Pi adapters, and
-    ``codex/nanolize-<job id>`` otherwise, as it always was (Codex is the default author, and a
-    command nanolize does not know is not named after)."""
+    nanolize's Antigravity CLI adapters, ``pi/nanolize-<job id>`` for nanolize's Pi adapters,
+    ``omp/nanolize-<job id>`` for nanolize's OMP adapters, and ``codex/nanolize-<job id>``
+    otherwise, as it always was (Codex is the default author, and a command nanolize does not know
+    is not named after)."""
     from .runners import started_module
     started = started_module(list(runner_argv))
     module = started["module"] if started else ""
@@ -4534,6 +4535,8 @@ def job_branch(runner_argv, job_id):
         return BRANCH_PREFIXES[2] + job_id
     if module.startswith("nanolize.runners.pi_"):
         return BRANCH_PREFIXES[3] + job_id
+    if module.startswith("nanolize.runners.omp_"):
+        return BRANCH_PREFIXES[4] + job_id
     return BRANCH_PREFIXES[0] + job_id
 
 

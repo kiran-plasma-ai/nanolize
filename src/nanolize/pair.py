@@ -129,11 +129,11 @@ UNCONFIRMED = ("The Codex sessions of this pair are started in a process space o
                "session that fails to start there is this, and not the project.")
 
 
-_OWN_ADAPTERS = ("nanolize.runners.claude_", "nanolize.runners.agy_", "nanolize.runners.pi_")
+_OWN_ADAPTERS = ("nanolize.runners.claude_", "nanolize.runners.agy_", "nanolize.runners.pi_", "nanolize.runners.omp_")
 
 
 def _adapter_isolates(argv):
-    """Whether the Claude Code, Antigravity CLI or Pi adapter that ``argv`` starts puts its sessions into the sandbox
+    """Whether the Claude Code, Antigravity CLI, Pi or OMP adapter that ``argv`` starts puts its sessions into the sandbox
     program (its settings' ``sandbox``, the adapter's own block first, is not "none"). False
     where its settings cannot be read: what is not known is not called isolated."""
     named = next((part.split("=", 1)[1] for part in argv if isinstance(part, str) and part.startswith("--settings=")), None)

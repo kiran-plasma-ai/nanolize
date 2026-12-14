@@ -7,7 +7,8 @@ Only what nanolize created for that repository is removed: its working roots bes
 ``nanolize-runs/<repository>[-N]`` and the older ``<repository>-nanolize[-N]`` layout (run
 state, notes and the test environment), the services and jobs recorded in them, and the job worktrees
 and result branches (``codex/nanolize-<job id>``, ``claude/nanolize-<job id>`` where Claude Code
-wrote the result, ``agy/nanolize-<job id>`` for Antigravity CLI, or ``pi/nanolize-<job id>`` for Pi)
+wrote the result, ``agy/nanolize-<job id>`` for Antigravity CLI, ``pi/nanolize-<job id>`` for Pi, or
+``omp/nanolize-<job id>`` for OMP)
 those jobs added to the repository. The
 repository's own files, other branches and uncommitted changes are never touched, and
 Codex conversations are left to the user. The default is a dry run; ``yes=True`` acts.
