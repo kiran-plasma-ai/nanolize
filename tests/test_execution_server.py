@@ -26,6 +26,56 @@ from nanolize.execution_server import (ReviewServer, start_execution_review, exe
 
 
 class ReviewStartupPayloadTests(unittest.TestCase):
+    def test_detached_review_server_strips_agent_harness_session_markers(self):
+        from nanolize import confinement
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            repo.mkdir()
+            (repo / "core.py").write_text("def answer():\n    return 42\n")
+            (repo / "test_core.py").write_text("from core import answer\nassert answer() == 42\n")
+            for argv in (["init", "-q"], ["add", "."],
+                         ["-c", "user.name=Fixture", "-c", "user.email=test@example.test", "commit", "-qm", "Original"]):
+                subprocess.run(["git", *argv], cwd=repo, check=True, capture_output=True)
+            manifest = base / "manifest.json"
+            manifest.write_text(json.dumps({
+                "schema_version": 1, "name": "Tiny", "goal": "Keep answer",
+                "capabilities": [{"id": "core", "label": "Core", "required": True, "paths": ["core.py"]}],
+                "checks": [{"name": "answer", "argv": [sys.executable, "-B", "test_core.py"],
+                            "capabilities": ["core"], "inputs": ["test_core.py"], "compare": "output"}],
+            }))
+            markers = {"OMP_BASH_SESSION": "sess@12345", "PI_SESSION_ID": "sess", "CLAUDECODE": "1"}
+            real_popen = subprocess.Popen
+            captured = {}
+
+            def fake_popen(argv, *args, **kwargs):
+                if isinstance(argv, list) and "nanolize.execution_server" in argv:
+                    captured["env"] = kwargs.get("env")
+                    directory = next((base / "state").rglob("control.json")).parent
+                    payload = json.loads((directory / "control.json").read_text())
+                    (directory / "receipt.json").write_text(json.dumps({
+                        "review_id": payload.get("review_id") or directory.name,
+                        "status": "ready", "url": "http://127.0.0.1:9/", "public": False,
+                    }))
+                    proc = Mock()
+                    proc.pid = 424242
+                    proc.stdin = io.BytesIO()
+                    proc.poll.return_value = None
+                    return proc
+                return real_popen(argv, *args, **kwargs)
+
+            with patch.dict(os.environ, markers), patch("subprocess.Popen", side_effect=fake_popen):
+                start_execution_review(
+                    repo, manifest, base / "state", runner_argv=[sys.executable, "-c", "pass"],
+                    allow_execution=True, api_only=True, auth_token="private-test-token-" + "A" * 48,
+                    unattended=True, strategy="fixed", check_validation={"design": False})
+            env = captured["env"]
+            for key in markers:
+                self.assertNotIn(key, env)
+            self.assertEqual(env["PATH"], os.environ["PATH"])
+            self.assertEqual(confinement.detached_environment({"OMP_BASH_SESSION": "x@1", "PATH": "/bin"}),
+                             {"PATH": "/bin"})
+
     def test_private_knowledge_config_larger_than_two_mib_is_not_truncated(self):
         from nanolize.execution_server import _worker_config
         config = {"manifest": {"knowledge": {"overview": "x" * (2 * 1024 * 1024)}},

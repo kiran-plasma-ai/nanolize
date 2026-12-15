@@ -32,6 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .records import read_json, write_json
+from .confinement import detached_environment
 
 DEFAULT_TTL = 3600
 MAX_TTL = 86400
@@ -286,6 +287,7 @@ def share_capability_preview(html_path, ttl_seconds=DEFAULT_TTL, cloudflared_pat
             stderr=subprocess.STDOUT,
             start_new_session=True,
             close_fds=True,
+            env=detached_environment(),
         )
     _remember_worker(preview_id, worker)
     deadline = time.monotonic() + min(STARTUP_TIMEOUT, ttl_seconds)

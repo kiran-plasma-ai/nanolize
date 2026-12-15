@@ -12,6 +12,7 @@ keep string and numeric literals so functions differing only in constants do not
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import re
 
@@ -19,24 +20,26 @@ from .rust_contract import _IDENT, _lex, _matching_brace
 
 _FN_RE = re.compile(r"\bfn\s+(" + _IDENT + r")\b")
 _IMPL_RE = re.compile(r"\bimpl(?:\s*<[^>]*>)?\s+([^{;]+?)(?:\s+for\s+([^{;]+?))?\s*\{")
-_BRANCH_RE = re.compile(r"\b(?:if|while|for)\b|=>|\?(?!\s*(?:Sized|Send|Sync|Copy|Clone|Drop|Default)\b)|\blet\b[^;{}]*\belse\b")
+_BRANCH_RE = re.compile(
+    r"\b(?:if|while|for)\b|=>|\?(?!\s*(?:Sized|Send|Sync|Copy|Clone|Drop|Default)\b)|\blet\b[^;{}]*\belse\b"
+)
 _BOOL_OP_RE = re.compile(r"&&|\|\|")
 _CLOSURE_PREV_WORDS = frozenset(("return", "move", "async", "else", "in", "let", "mut", "yield"))
 _NODE_RE = re.compile(r"[;{}]|\b(?:let|if|match|while|for|return|break|continue)\b")
 _COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 _WS_RE = re.compile(r"\s+")
+_NEST_TOKEN_RE = re.compile(r"[(){}]|\b(?:if|while|for|loop|match|unsafe|else)\b")
+_LAST_WORD_RE = re.compile(r"([A-Za-z_]\w*)\W*$")
 
 
-def _skip_fn(code, start):
-    """If a function item starts at ``start`` (at `fn` or its qualifiers), return its end offset, else None."""
+def _function_end(code: str, start: int) -> int | None:
     match = _FN_RE.match(code, start)
     if not match:
         return None
     open_paren = code.find("(", match.end())
     if open_paren == -1:
         return None
-    depth = 0
-    pos = open_paren
+    depth, pos = 0, open_paren
     while pos < len(code):
         if code[pos] == "(":
             depth += 1
@@ -63,10 +66,7 @@ def _skip_fn(code, start):
     return len(code)
 
 
-def _count_bool_ops(body_code, body_source):
-    """Count infix `&&` / `||` short-circuit branches, excluding zero-argument closures (`|| expr`,
-    `move || expr`, `Some(|| expr)`, `let f = || ...`). A string literal blanked by `_lex` still
-    counts as an operand when the raw text before the operator ends in a quote."""
+def _bool_branch_count(body_code: str, body_source: str) -> int:
     total = 0
     for match in _BOOL_OP_RE.finditer(body_code):
         before = body_code[:match.start()].rstrip()
@@ -77,81 +77,78 @@ def _count_bool_ops(body_code, body_source):
                 if not body_source[:match.start()].rstrip().endswith(('"', "#", "'")):
                     continue
             else:
-                word = re.search(r"([A-Za-z_]\w*)\W*$", before)
+                word = _LAST_WORD_RE.search(before)
                 if word and word.group(1) in _CLOSURE_PREV_WORDS:
                     continue
         total += 1
     return total
 
 
-def _facts(body_code, body_source):
-    """(branches, max control-flow nesting, node count, normalized body hash)."""
-    branches = len(_BRANCH_RE.findall(body_code)) + _count_bool_ops(body_code, body_source)
-    nesting = max_nesting = parens = 0
-    stack = []  # True for a control-flow block, False for any other brace block
-    # Walk control keywords and braces: a control keyword arms the next `{` at the same paren depth.
-    armed = []
-    for match in re.finditer(r"[(){}]|\b(?:if|while|for|loop|match|unsafe|else)\b", body_code):
+def _nesting_depth(body_code: str) -> int:
+    depth = max_depth = parens = 0
+    blocks: list[bool] = []
+    pending: list[int] = []
+    for match in _NEST_TOKEN_RE.finditer(body_code):
         token = match.group(0)
-        if token in ("(", ")"):
-            parens += 1 if token == "(" else -1
+        if token == "(":
+            parens += 1
+        elif token == ")":
+            parens -= 1
         elif token in ("if", "while", "for", "loop", "match", "unsafe"):
-            armed.append((parens, True))
+            pending.append(parens)
         elif token == "else":
-            # `else if` arms on its own `if`; only a bare `else {` arms here.
+            # `else if` is counted by its own `if`; a bare `else {` is a block of its own.
             if not re.match(r"\s*if\b", body_code[match.end():]):
-                armed.append((parens, True))
+                pending.append(parens)
         elif token == "{":
-            is_control = bool(armed) and armed[-1][0] == parens
+            is_control = bool(pending) and pending[-1] == parens
             if is_control:
-                armed.pop()
-            stack.append(is_control)
+                pending.pop()
+            blocks.append(is_control)
             if is_control:
-                nesting += 1
-                max_nesting = max(max_nesting, nesting)
-        elif token == "}":
-            if stack and stack.pop():
-                nesting -= 1
+                depth += 1
+                if depth > max_depth:
+                    max_depth = depth
+        elif token == "}" and blocks and blocks.pop():
+            depth -= 1
+    return max_depth
+
+
+def _body_metrics(body_code: str, body_source: str):
+    branches = len(_BRANCH_RE.findall(body_code)) + _bool_branch_count(body_code, body_source)
+    nesting = _nesting_depth(body_code)
     nodes = len(_NODE_RE.findall(body_code))
     normalized = _WS_RE.sub(" ", _COMMENT_RE.sub(" ", body_source)).strip()
-    return branches, max_nesting, nodes, hashlib.sha256(normalized.encode()).hexdigest()
+    return branches, nesting, nodes, hashlib.sha256(normalized.encode()).hexdigest()
 
 
 def analyze_rust(text: str, filename: str) -> dict:
     code, _hidden, _cfgs = _lex(text)
-    functions = []
     line_starts = [0]
     for match in re.finditer("\n", code):
         line_starts.append(match.end())
 
-    def line_of(offset):
-        lo, hi = 0, len(line_starts) - 1
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if line_starts[mid] <= offset:
-                lo = mid
-            else:
-                hi = mid - 1
-        return lo + 1
+    def line_of(offset: int) -> int:
+        return bisect.bisect_right(line_starts, offset)
 
-    # Collect impl headers so methods are named `Type::method`.
-    impls = [(m.start(), m.group(2).strip() if m.group(2) else m.group(1).strip(), _matching_brace(code, m.end() - 1))
-             for m in _IMPL_RE.finditer(code)]
+    impls = [
+        (m.start(), (m.group(2) or m.group(1)).strip(), _matching_brace(code, m.end() - 1))
+        for m in _IMPL_RE.finditer(code)
+    ]
 
-    def owner_name(at):
+    def owner_prefix(at: int) -> str:
         for start, name, end in impls:
             if start < at < end:
-                short = name.split("<")[0].strip()
-                return short + "::"
+                return name.split("<")[0].strip() + "::"
         return ""
 
+    functions = []
     pos = 0
     while pos < len(code):
         match = _FN_RE.search(code, pos)
         if not match:
             break
-        # Skip qualifiers' nested fns by checking whether this `fn` lies inside another fn body.
-        end = _skip_fn(code, match.start())
+        end = _function_end(code, match.start())
         if end is None or end <= match.end():
             pos = match.end()
             continue
@@ -159,13 +156,12 @@ def analyze_rust(text: str, filename: str) -> dict:
         if open_brace == -1 or open_brace >= end - 1:
             pos = end
             continue
-        name = owner_name(match.start()) + match.group(1)
         body_code = code[open_brace + 1:end - 1]
         body_source = text[open_brace + 1:end - 1]
-        branches, nesting, nodes, body_hash = _facts(body_code, body_source)
+        branches, nesting, nodes, body_hash = _body_metrics(body_code, body_source)
         start_line, end_line = line_of(match.start()), line_of(end - 1)
         functions.append({
-            "name": name,
+            "name": owner_prefix(match.start()) + match.group(1),
             "line": start_line,
             "end_line": end_line,
             "lines": end_line - start_line + 1,

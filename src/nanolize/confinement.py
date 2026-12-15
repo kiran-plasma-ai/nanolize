@@ -161,6 +161,32 @@ def agy_adapters():
     return Path(tempfile.gettempdir()) / (AGY_ADAPTERS % os.getuid()) if hasattr(os, "getuid") else None
 
 
+# Per-turn agent-harness markers (omp's leftover-process scanner keys on OMP_BASH_SESSION and reads
+# matching processes with process_vm_readv; Claude Code exports its own session markers). A detached
+# nanolize daemon outlives the CLI call that spawned it: keeping these markers makes the harness
+# probe the daemon on every turn (Yama `ptrace attach` audit spam) and reap it as a leftover bash
+# process when the interactive session exits.
+HARNESS_SESSION_VARS = frozenset({
+    "OMP_BASH_SESSION",
+    "PI_SESSION_FILE",
+    "PI_SESSION_ID",
+    "PI_TOOL_CALL_ID",
+    "PI_TERMINAL_OWNER_PID",
+    "PI_TOUCH_ID",
+    "PI_TOUCH_SOCK",
+    "PI_TOUCH_SYNC",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+})
+
+
+def detached_environment(env=None):
+    """A copy of ``env`` (default ``os.environ``) without per-turn agent-harness session markers."""
+    source = os.environ if env is None else env
+    return {key: value for key, value in source.items() if key not in HARNESS_SESSION_VARS}
+
+
 def index_builds():
     """Where the builds of a structure index make their scratch directories (codegraph_tool.
     _scratch_home): one directory of the account in each temporary directory a build may choose,

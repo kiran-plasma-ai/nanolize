@@ -48,6 +48,7 @@ from .execution import (ENDED, FREEZE_INTERRUPTED, CheckpointInvalid, ExecutionC
                         AwaitingAnswer, SubmissionRefused, TokenBudgetExceeded, other_code)
 from .public_view import _PUBLIC_NOTES, _public_plan, _public_scope_check
 from .records import digest as _digest, read_json, write_json
+from .confinement import detached_environment
 from .repair_policy import DEFAULT_MAX_BEHAVIOR_REPAIRS, DEFAULT_MAX_OPTIMIZATION_ATTEMPTS
 from .verification import _require_execution
 from .viewer import _human_payload, write_capability_view
@@ -1200,7 +1201,7 @@ def start_execution_review(path, manifest_path, state_root, base_ref="HEAD", run
                                     "root": str(controller.root)})
     with (directory / "service.log").open("ab", buffering=0) as log:
         os.chmod(directory / "service.log", 0o600)
-        environment = dict(os.environ)
+        environment = detached_environment()
         environment["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
         child = subprocess.Popen([sys.executable, "-m", "nanolize.execution_server", "--worker"],
             stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True, env=environment)

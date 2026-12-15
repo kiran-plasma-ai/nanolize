@@ -171,6 +171,28 @@ class RustContractTests(unittest.TestCase):
         self.assertNotIn("hidden", joined)
         self.assertEqual(report["unresolved"], [])
 
+    def test_extern_ffi_declarations_and_leading_self_reexports_stay_external(self):
+        (self.root / "Cargo.toml").write_text('[package]\nname = "my-ffi"\nversion = "0.1.0"\n')
+        (self.root / "src" / "lib.rs").write_text(
+            'extern "C" { pub fn c_add(a: u8, b: u8) -> u8; }\n'
+            "pub use self::imp::m;\n"
+            "mod imp { pub fn m() -> u8 { 1 } }\n"
+        )
+        converted, report = graph_contract.convert(
+            self.root,
+            {
+                "schema_version": 1, "name": "FFI", "goal": "Keep FFI symbols",
+                "capabilities": [{"id": "core", "label": "Core", "parent": None, "required": True,
+                                  "paths": ["src/lib.rs"], "depends_on": []}],
+                "checks": [],
+            },
+        )
+        joined = "\n".join(converted["capabilities"][0]["interface"])
+        self.assertEqual(converted["capabilities"][0]["surface"], "external")
+        self.assertIn("Public function my_ffi::c_add(a: u8, b: u8) -> u8", joined)
+        self.assertIn("Public function my_ffi::m() -> u8", joined)
+        self.assertNotIn("c_add", "\n".join(report["rust_modules"]["private_names"]))
+
     def test_cyclic_module_aliases_terminate_and_nested_module_alias_imports_resolve(self):
         (self.root / "src" / "a.rs").write_text(
             "pub use crate::b as x;\npub use crate::b as z;\npub fn fa() {}\n")

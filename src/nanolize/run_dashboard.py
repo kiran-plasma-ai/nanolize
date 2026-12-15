@@ -52,6 +52,7 @@ from .repository import run_git
 from .repair_policy import classify_verification_failures, failing_tests, unstable_checks
 from .rewrite_stages import checks_accepted
 from . import performance, performance_evidence, run_flow
+from .confinement import detached_environment
 
 RUN_ID = re.compile(r"[a-f0-9]{32}\Z")
 REVIEW_ID = re.compile(r"[a-f0-9]{32}\Z")
@@ -226,7 +227,7 @@ def _spawn(directory, state, run_id, port):
     payload = json.dumps({"state_root": str(state), "run_id": run_id, "port": port}).encode() + b"\n"
     with (directory / "service.log").open("ab", buffering=0) as log:
         os.chmod(directory / "service.log", 0o600)
-        environment = dict(os.environ)
+        environment = detached_environment()
         environment["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
         child = subprocess.Popen([sys.executable, "-m", "nanolize.run_dashboard", "--worker"],
             stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True, env=environment)
